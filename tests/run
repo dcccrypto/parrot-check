@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# usage: tests/run [JOBS]
+# Tests of the checker itself, with the machine code of the last ./check.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=$(cat .work/last)
+command -v cargo >/dev/null || export PATH=$HOME/.cargo/bin:$PATH
+python=$PWD/.work/venv/bin/python
+"$python" -m pip install -q --disable-pip-version-check --only-binary :all: -r tests/requirements.txt
+
+# What the interpreter of sbpf does with random instructions.
+mkdir -p "$out/src/examples"
+cp tests/reference.rs "$out/src/examples/"
+! command -v rustup >/dev/null || export RUSTUP_TOOLCHAIN=$(sed -n 's/^RUST=//p' check)
+(cd "$out/src" && CARGO_TARGET_DIR=$out/target RUSTFLAGS=-Awarnings cargo run -q --example reference -- 4000) >"$out/reference"
+
+export PYTHONPATH=$PWD
+jobs=${1:-$("$python" -c 'import os; print(os.cpu_count())')}
+status=0
+"$python" tests/isa.py "$out/reference" "$jobs" || status=1
+"$python" tests/x86.py "$out/dump" || status=1
+"$python" tests/faults.py "$out/dump" --jobs "$jobs" || status=1
+"$python" tests/faults.py "$out/dump" --jobs "$jobs" --interpreter || status=1
+exit $status

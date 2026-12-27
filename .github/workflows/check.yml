@@ -1,0 +1,36 @@
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: commit, branch or pr/NUMBER of sbpf
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # The pinned commit for changes here, main of sbpf once a week.
+      REF: ${{ inputs.ref || (github.event_name == 'schedule' && 'main') || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./check ${REF:+"$REF"}
+      - run: tests/run
+      - if: runner.os == 'Linux'
+        run: programs/run ${REF:+"$REF"}

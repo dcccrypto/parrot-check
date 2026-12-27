@@ -1,0 +1,15 @@
+[package]
+name = "programs"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+solana-sbpf = { path = "../sbpf", features = ["dev-context-only-utils"] }
+
+[profile.release]
+debug-assertions = true
+overflow-checks = true
+
+[workspace]

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# usage: ./check [COMMIT | BRANCH | pr/NUMBER] [--interpreter] [--versions 0,3] [--jobs N]
+#
+# Builds sbpf at that commit (by default the one below) and compares all the machine code that
+# Parrot generates with the rules in checker/isa.py. Exits with 0 if there is no mismatch, with 1
+# if there is one, and with 2 if the check could not be done. Writes only to .work/.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+REPOSITORY=${SBPF_REPOSITORY:-https://github.com/anza-xyz/sbpf}
+COMMIT=a8f6c341b47d7e1ea8561fd6323d61d97c729c53 # main on 2026-12-27
+RUST=1.99.1
+
+if [[ $# -gt 0 && $1 != -* ]]; then
+    COMMIT=$1
+    shift
+fi
+command -v cargo >/dev/null || export PATH=$HOME/.cargo/bin:$PATH
+trap 'echo "the check could not be done" >&2; exit 2' EXIT
+
+export GIT_DIR=.work/sbpf.git
+[[ -d $GIT_DIR ]] || git init -q --bare "$GIT_DIR"
+if ! [[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "$COMMIT^{commit}" 2>/dev/null; then
+    ref=$COMMIT
+    [[ $COMMIT != pr/* ]] || ref=refs/pull/${COMMIT#pr/}/head
+    git fetch -q --depth 1 "$REPOSITORY" "$ref"
+    COMMIT=$(git rev-parse FETCH_HEAD)
+fi
+echo "sbpf $COMMIT"
+
+if ! cmp -s requirements.txt .work/venv/requirements.txt; then
+    python3 -m venv .work/venv
+    .work/venv/bin/pip install -q --disable-pip-version-check --only-binary :all: -r requirements.txt
+    cp requirements.txt .work/venv/
+fi
+
+# A directory for each commit and each version of dump/, so that nothing is ever built over.
+out=$PWD/.work/$COMMIT-$(cat dump/dump.rs dump/prepare.py | git hash-object --stdin | cut -c1-8)
+if ! [[ -e $out/hashes ]]; then
+    mkdir -p "$out/src" "$out/dump"
+    git archive "$COMMIT" | tar -x -C "$out/src"
+    python3 dump/prepare.py "$out/src" >"$out/hashes.new"
+    if command -v rustup >/dev/null; then
+        rustup toolchain list | grep -q "^$RUST-" || rustup toolchain install "$RUST" --profile minimal
+        export RUSTUP_TOOLCHAIN=$RUST
+    fi
+    (cd "$out/src" && env -u GIT_DIR CARGO_TARGET_DIR="$out/target" RUSTFLAGS=-Awarnings cargo run -q --locked --bin parrot_dump -- "$out/dump")
+    mv "$out/hashes.new" "$out/hashes"
+fi
+read -r source stack <"$out/hashes"
+echo "$out" >.work/last
+
+trap - EXIT
+exec .work/venv/bin/python -m checker "$out/dump" "$stack" "$source" "$@"
